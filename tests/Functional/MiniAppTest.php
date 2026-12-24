@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Tests\Functional;
 
+use App\Ai\GenerationQuota;
+use App\Command\PrunePhotosCommand;
 use App\Entity\Card;
 use App\Entity\Deck;
 use App\Entity\StudentAccount;
@@ -18,6 +20,8 @@ use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\JsonMockResponse;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\HttpFoundation\File\UploadedFile;
+use Symfony\Component\Messenger\Stamp\ReceivedStamp;
 use Symfony\Component\Uid\Uuid;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
 
@@ -449,6 +453,202 @@ final class MiniAppTest extends WebTestCase
 
         $this->db->update('student_account', ['login' => null, 'verified_at' => null], ['id' => $owner->getId()]);
         self::assertSame(['error' => 'invalid_token'], $this->api('POST', $path, $token, $body, 401));
+    }
+
+    private function uploadPages(string $path, string $token, string $id, int $count, int $expected = 202, bool $valid = true): array
+    {
+        $file = tempnam(sys_get_temp_dir(), 'photo-test-');
+        try {
+            if ($valid) {
+                imagejpeg(imagecreatetruecolor(180, 270), $file);
+            }
+            file_put_contents($file, 'private-metadata', FILE_APPEND);
+            $upload = new UploadedFile($file, 'personal.jpg', 'image/jpeg', test: true);
+            $this->browser->request('POST', $path, ['request_id' => $id], ['pages' => array_fill(0, $count, $upload)], [
+                'HTTP_AUTHORIZATION' => 'Bearer '.$token,
+            ]);
+            self::assertResponseStatusCodeSame($expected);
+
+            return $this->responseData();
+        } finally {
+            unlink($file);
+        }
+    }
+
+    private function consumePhotoMessage(): void
+    {
+        $container = self::getContainer();
+        $transport = $container->get('messenger.transport.photos');
+        $messages = [...$transport->get()];
+        self::assertCount(1, $messages);
+        $envelope = $messages[0];
+        $container->get(EntityManagerInterface::class)->clear();
+        $container->get('messenger.bus.default')->dispatch($envelope->with(new ReceivedStamp('photos')));
+        $transport->ack($envelope);
+    }
+
+    public function testPhotoCancellationAndExpiryNeverSendImages(): void
+    {
+        $this->browser->disableReboot();
+        self::getContainer()->set(HttpClientInterface::class, new MockHttpClient(static function () {
+            self::fail('Cancelled or expired photos reached the model.');
+        }));
+        $owner = $this->student('stud123493');
+        [$deck] = $this->deck($owner, 'Заметки');
+        $token = $this->tokenFor($owner);
+        $path = "/api/decks/$deck/photo-jobs";
+        $dir = dirname(__DIR__, 2).'/var/photos/test/';
+        $id = (string) Uuid::v4();
+        $this->uploadPages($path, $token, $id, 1);
+        self::assertFileExists($dir.hash('sha256', $id).'/1.jpg');
+        self::assertSame('cancelled', $this->api('DELETE', "$path/$id", $token)['status']);
+        self::assertNull($this->api('GET', $path, $token)['job']);
+        self::assertDirectoryDoesNotExist($dir.hash('sha256', $id));
+        $this->consumePhotoMessage();
+
+        $id = (string) Uuid::v4();
+        $this->uploadPages($path, $token, $id, 1);
+        $this->clock->sleep(3601);
+        $this->consumePhotoMessage();
+        $this->exchange(MaxLaunchData::forUser($owner->getMaxUserId(), MaxLaunchData::NOW + 3601));
+        $this->api('GET', "$path/$id", $this->responseData()['access_token'], expected: 404);
+        self::assertSame(0, self::getContainer()->get(PrunePhotosCommand::class)());
+        self::assertDirectoryDoesNotExist($dir.hash('sha256', $id));
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT COUNT(*) FROM photo_job WHERE deck_id = ?', [$deck]));
+    }
+
+    public function testPhotoSaveOneSkipAndSaveRemaining(): void
+    {
+        $this->browser->disableReboot();
+        $generated = [];
+        foreach (range(0, 3) as $i) {
+            $generated[] = ['front' => "Вопрос $i", 'back' => "Ответ $i", 'sourcePages' => [$i % 2 + 1]];
+        }
+        self::getContainer()->set(HttpClientInterface::class, new MockHttpClient(new JsonMockResponse([
+            'choices' => [['message' => ['content' => json_encode(['cards' => $generated])]]],
+        ])));
+        $owner = $this->student('stud123494');
+        [$deck] = $this->deck($owner, 'Фотографии');
+        $token = $this->tokenFor($owner);
+        $path = "/api/decks/$deck/photo-jobs";
+        $id = (string) Uuid::v4();
+        $save = "$path/$id/save";
+        $this->uploadPages($path, $token, $id, 2);
+        $this->consumePhotoMessage();
+
+        $one = ['mode' => 'one', 'cards' => [['index' => 1, 'front' => 'Правка', 'back' => 'Ответ']]];
+        $skip = ['mode' => 'skip', 'cards' => [['index' => 0]]];
+        $all = ['mode' => 'all', 'cards' => [
+            ['index' => 2, 'front' => 'Вопрос 2', 'back' => 'Изменено'],
+            ['index' => 3, 'front' => 'Вопрос 3', 'back' => 'Ответ 3'],
+        ]];
+        $this->api('POST', $save, $token, ['mode' => 'one'] + $all, 400);
+        $result = $this->api('POST', $save, $token, $one);
+        self::assertSame('ready', $result['status']);
+        self::assertSame([0, 2, 3], array_column($result['cards'], 'index'));
+        self::assertSame(1, $result['added']);
+        self::assertSame(1, $this->api('POST', $save, $token, $one)['added']);
+        $this->api('POST', $save, $token, $skip);
+        $this->api('POST', $save, $token, $skip);
+        self::assertSame([2, 3], array_column($this->api('GET', $path, $token)['job']['cards'], 'index'));
+        self::assertCount(2, $this->api('GET', "/api/decks/$deck/cards", $token)['cards']);
+        $result = $this->api('POST', $save, $token, $all);
+        self::assertSame('saved', $result['status']);
+        self::assertSame(3, $this->api('POST', $save, $token, $all)['added']);
+        $cards = $this->api('GET', "/api/decks/$deck/cards", $token)['cards'];
+        self::assertSame(['Термин', 'Правка', 'Вопрос 2', 'Вопрос 3'], array_column($cards, 'front'));
+        self::assertSame('Изменено', $cards[2]['back']);
+        self::assertSame([[1, 2], [2], [1], [2]], array_column($cards, 'sourcePages'));
+    }
+
+    public function testPhotoBatchesResumeAndSaveOnce(): void
+    {
+        $this->browser->disableReboot();
+        self::getContainer()->set(GenerationQuota::class, new GenerationQuota(
+            self::getContainer()->get(EntityManagerInterface::class), $this->clock, self::getContainer()->get('cache.app'), 4,
+        ));
+        $calls = [];
+        $http = new MockHttpClient(static function (string $method, string $url, array $options) use (&$calls): MockResponse {
+            $messages = json_decode($options['body'], true, flags: JSON_THROW_ON_ERROR)['messages'];
+            $pages = [];
+            foreach ($messages[1]['content'] as $part) {
+                if ($part['type'] === 'text') {
+                    $pages[] = $part['text'];
+                } else {
+                    self::assertStringStartsWith('data:image/jpeg;base64,', $part['image_url']['url']);
+                    $jpeg = base64_decode(explode(',', $part['image_url']['url'])[1], true);
+                    self::assertStringNotContainsString('private-metadata', $jpeg);
+                    self::assertSame(IMAGETYPE_JPEG, getimagesizefromstring($jpeg)[2]);
+                }
+            }
+            self::assertCount(count($pages) * 2, $messages[1]['content']);
+            $calls[] = $pages;
+            $cards = match (count($calls)) {
+                1 => [['front' => 'A', 'back' => 'B', 'sourcePages' => [2, 1]]],
+                2 => [['front' => 'A', 'back' => 'B', 'sourcePages' => [1]]], // outside current batch
+                3 => [['front' => 'A', 'back' => 'B', 'sourcePages' => [3]], ['front' => 'C', 'back' => 'D', 'sourcePages' => [4]]],
+                4 => [['front' => 'Термин', 'back' => 'Определение', 'sourcePages' => [5]]],
+            };
+
+            return new JsonMockResponse(['choices' => [['message' => ['content' => json_encode(['cards' => $cards])]]]]);
+        });
+        self::getContainer()->set(HttpClientInterface::class, $http);
+        $owner = $this->student('stud123491');
+        $other = $this->student('stud123492');
+        [$deck] = $this->deck($owner, 'Фотографии');
+        $token = $this->tokenFor($owner);
+        $foreign = $this->tokenFor($other);
+        $path = "/api/decks/$deck/photo-jobs";
+        $id = (string) Uuid::v4();
+        $job = "$path/$id";
+        $this->browser->request('POST', $path);
+        self::assertResponseStatusCodeSame(401);
+        $this->uploadPages($path, $foreign, $id, 1, 404);
+        $this->uploadPages($path, $token, $id, 6, 400);
+        $this->uploadPages($path, $token, $id, 1, 400, false);
+        self::assertSame('queued', $this->uploadPages($path, $token, $id, 5)['status']);
+        $this->uploadPages($path, $token, $id, 5, 200);
+        self::assertSame($id, $this->api('GET', $path, $token)['job']['id']);
+        $this->api('GET', $path, $foreign, expected: 404);
+        $this->uploadPages($path, $token, $id, 4, 409);
+        foreach ([['GET', ''], ['DELETE', ''], ['POST', '/save'], ['POST', '/retry']] as [$method, $suffix]) {
+            self::assertSame(['error' => 'not_found'], $this->api($method, $job.$suffix, $foreign, expected: 404));
+        }
+        self::assertSame([], $calls);
+        self::assertSame(1, (int) $this->db->fetchOne("SELECT COUNT(*) FROM messenger_messages WHERE queue_name='photos'"));
+        $this->consumePhotoMessage();
+        self::assertSame(2, $this->api('GET', $job, $token)['processed']);
+        $this->consumePhotoMessage();
+        $failed = $this->api('GET', $job, $token);
+        self::assertSame('failed', $failed['status']);
+        self::assertSame('ai_invalid_response', $failed['error']);
+        self::assertSame(2, $failed['processed']);
+        $this->api('POST', "$job/retry", $token);
+        $this->api('POST', "$job/retry", $token);
+        $this->consumePhotoMessage();
+        $this->consumePhotoMessage();
+        $ready = $this->api('GET', $job, $token);
+        self::assertSame('ready', $ready['status']);
+        self::assertSame(5, $ready['processed']);
+        self::assertSame([['Страница 1', 'Страница 2'], ['Страница 3', 'Страница 4'], ['Страница 3', 'Страница 4'], ['Страница 5']], $calls);
+        self::assertCount(3, $ready['cards']);
+        self::assertSame([1, 2, 3], $ready['cards'][0]['sourcePages']);
+        self::assertDirectoryDoesNotExist(dirname(__DIR__, 2).'/var/photos/test/'.hash('sha256', $id));
+        self::assertSame('ai_quota_exceeded', $this->uploadPages($path, $token, (string) Uuid::v4(), 1, 429)['error']);
+        $payload = ['cards' => [
+            ['index' => 0, 'front' => 'Правка', 'back' => 'B'],
+            ['index' => 2, 'front' => 'Термин', 'back' => 'Определение'],
+        ]];
+        $this->api('POST', "$job/save", $token, ['cards' => [...$payload['cards'], ['index' => 9]]], 400);
+        self::assertCount(1, $this->api('GET', "/api/decks/$deck/cards", $token)['cards']);
+        self::assertSame(1, $this->api('POST', "$job/save", $token, $payload)['added']);
+        self::assertSame(1, $this->api('POST', "$job/save", $token, $payload)['added']);
+        $payload['cards'][0]['front'] = 'Другая правка';
+        $this->api('POST', "$job/save", $token, $payload, 409);
+        $cards = $this->api('GET', "/api/decks/$deck/cards", $token)['cards'];
+        self::assertCount(2, $cards);
+        self::assertSame('Правка', $cards[1]['front']);
+        self::assertSame([1, 2, 3], $cards[1]['sourcePages']);
     }
 
     private function api(string $method, string $path, string $token, ?array $body = null, int $expected = 200): array

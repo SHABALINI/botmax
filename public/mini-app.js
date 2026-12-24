@@ -50,7 +50,7 @@
 
     function send(url, method, body) {
         const headers = { Authorization: `Bearer ${accessToken}` };
-        if (body !== undefined) {
+        if (body !== undefined && !(body instanceof FormData)) {
             headers['Content-Type'] = 'application/json';
         }
         return fetch(url, { ...requestOptions, method, headers, body });

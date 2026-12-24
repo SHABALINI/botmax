@@ -1,3 +1,26 @@
+export function draftEditor(template, card, persist, save, skip) {
+    const editor = template.content.firstElementChild.cloneNode(true);
+    if (card.sourcePages?.length) {
+        const pages = editor.querySelector('[data-source-pages]');
+        pages.textContent = `Стр. ${card.sourcePages.join(', ')}`;
+        pages.hidden = false;
+    }
+    for (const name of ['front', 'back']) {
+        const field = editor.elements.namedItem(name);
+        field.value = card[name];
+        field.oninput = () => {
+            card[name] = field.value;
+            void persist();
+        };
+    }
+    editor.onsubmit = (event) => {
+        event.preventDefault();
+        save();
+    };
+    editor.querySelector('button[type="button"]').onclick = skip;
+    return editor;
+}
+
 export function aiDrafts(get, cache, run, generate, saveCard) {
     const panel = get('ai');
     const form = get('ai-form');
@@ -39,32 +62,19 @@ export function aiDrafts(get, cache, run, generate, saveCard) {
         form.hidden = cards.length > 0;
         get('ai-preview').hidden = !cards.length;
         clear.hidden = !notes.value && !cards.length;
-        list.replaceChildren();
-        cards.forEach((card, index) => {
-            const editor = get('ai-card').content.firstElementChild.cloneNode(true);
-            for (const name of ['front', 'back']) {
-                const field = editor.elements.namedItem(name);
-                field.value = card[name];
-                field.oninput = () => {
-                    card[name] = field.value;
-                    void persist();
-                };
-            }
-            editor.onsubmit = (event) => {
-                event.preventDefault();
-                void run(async () => {
-                    status.textContent = 'Сохраняем карточку…';
-                    await saveCard({ front: card.front, back: card.back });
-                    await remove(index);
-                    return 'Карточка добавлена в колоду.';
-                }, status);
-            };
-            editor.querySelector('button[type="button"]').onclick = () => {
+        list.replaceChildren(...cards.map((card, index) => draftEditor(
+            get('ai-card'), card, persist,
+            () => run(async () => {
+                status.textContent = 'Сохраняем карточку…';
+                await saveCard({ front: card.front, back: card.back });
+                await remove(index);
+                return 'Карточка добавлена в колоду.';
+            }, status),
+            () => {
                 status.textContent = '';
                 void remove(index);
-            };
-            list.append(editor);
-        });
+            },
+        )));
     }
 
     form.oninput = () => {

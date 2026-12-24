@@ -1,0 +1,15 @@
+framework:
+    messenger:
+        transports:
+            photos:
+                dsn: 'doctrine://default'
+                options:
+                    queue_name: photos
+                    auto_setup: false
+                    use_notify: false
+                    redeliver_timeout: 300
+                retry_strategy:
+                    max_retries: 2
+                    delay: 2000
+        routing:
+            App\Photo\ProcessPages: photos

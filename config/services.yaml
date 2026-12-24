@@ -15,7 +15,7 @@ parameters:
     env(AI_MAX_TOKENS): '1500'
     env(AI_MAX_TEXT_LENGTH): '6000'
     env(AI_MAX_CARDS): '8'
-    env(AI_REQUESTS_PER_HOUR): '10'
+    env(AI_REQUESTS_PER_HOUR): '1000'
 
 services:
     _defaults:
@@ -28,6 +28,7 @@ services:
             - '../src/Entity/'
             - '../src/Max/MaxDeliveryFailed.php'
             - '../src/Ai/GenerationFailed.php'
+            - '../src/Photo/ProcessPages.php'
             - '../src/Kernel.php'
 
     App\Verification\VerificationCodeDelivery: '@App\Verification\ChatVerificationCodeDelivery'

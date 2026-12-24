@@ -1,7 +1,13 @@
 import { deckCache } from './deck-cache.mjs';
+import { photoDrafts } from './photo-drafts.mjs';
 import { aiDrafts } from './ai-drafts.mjs';
 
 const errors = {
+    invalid_photo: 'Не удалось прочитать фото. Выберите другое изображение в формате JPEG, PNG или WebP.',
+    photo_limit: 'Слишком много страниц. Разделите конспект на несколько частей.',
+    photo_conflict: 'Задание уже изменилось. Проверьте его состояние.',
+    photo_storage_unavailable: 'Сервер не смог записать фото. Повторите загрузку позже.',
+    photo_missing: 'Фотография недоступна. Отмените задание и загрузите страницы заново.',
     ai_quota_exceeded: 'Лимит генераций за час исчерпан. Попробуйте позже.',
     ai_invalid_response: 'ИИ вернул некорректные карточки. Попробуйте сократить текст или число карточек.',
     ai_unavailable: 'Генерация временно недоступна. Попробуйте позже.',
@@ -52,6 +58,11 @@ export async function openEditor(shell, decksUrl, request, generateCards) {
         commit(deck, [...cards, saved]);
     });
 
+    const photos = get('photos') && photoDrafts(get, cache, run, request, url, async () => {
+        const fresh = await json(cardsUrl());
+        commit(deck, fresh.cards);
+    });
+
     async function json(path, method = 'GET', data) {
         const body = data === undefined ? undefined : JSON.stringify(data);
         const response = await request(path, method, body);
@@ -89,7 +100,9 @@ export async function openEditor(shell, decksUrl, request, generateCards) {
             const message = await action();
             feedback.textContent = usingCache ? 'Показаны колоды из кэша. Проверьте подключение.' : (message ?? '');
         } catch (error) {
-            feedback.textContent = errors[error.message] ?? 'Не удалось выполнить запрос. Проверьте подключение и попробуйте ещё раз.';
+            feedback.textContent = errors[error.message] ?? (error.status === 413
+                ? 'Загрузка слишком большая для сервера. Выберите меньше страниц.'
+                : 'Не удалось выполнить запрос. Проверьте подключение и попробуйте ещё раз.');
         } finally {
             busy = false;
             workspace.disabled = false;
@@ -140,7 +153,7 @@ export async function openEditor(shell, decksUrl, request, generateCards) {
         if (!deck) {
             return true;
         }
-        const dirty = field('rename', 'title').value !== deck.title || changedCard();
+        const dirty = photos?.hasSelection() || field('rename', 'title').value !== deck.title || changedCard();
         return !dirty || window.confirm('Перейти к другой колоде без сохранения правок?');
     }
 
@@ -161,6 +174,7 @@ export async function openEditor(shell, decksUrl, request, generateCards) {
         field('rename', 'title').value = deck?.title ?? '';
         edit();
         await drafts?.open(deck);
+        await photos?.open(deck);
     }
 
     async function selectDeck(selected) {

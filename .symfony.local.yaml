@@ -1,0 +1,4 @@
+workers:
+    messenger_consume_photos:
+        cmd: ['symfony', 'console', 'messenger:consume', 'photos', '--no-debug', '--memory-limit=192M']
+        watch: ['config', 'src', 'vendor/composer/installed.json']

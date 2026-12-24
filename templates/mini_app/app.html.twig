@@ -63,6 +63,34 @@
                 </section>
 
                 {% if ai %}
+                    <details data-photos data-max-pages="{{ ai.maxPages }}" data-max-bytes="{{ ai.maxBytes }}"
+                             data-max-side="{{ ai.maxSide }}" data-batch="{{ ai.batch }}">
+                        <summary>Создать карточки из фото</summary>
+                        <div data-photo-select>
+                            <p>Снимите страницы при хорошем освещении. Проверьте порядок и уберите личные данные. После нажатия «Распознать» снимки получит ИИ-провайдер.</p>
+                            <label>Добавить фото (до {{ ai.maxPages }} страниц)
+                                <input type="file" data-photo-files accept="image/*" multiple>
+                            </label>
+                            <ol data-photo-pages></ol>
+                            <button type="button" data-photo-upload hidden>Распознать</button>
+                            <button type="button" data-photo-restore>Вернуться к последнему заданию</button>
+                        </div>
+                        <p data-photo-status role="status"></p>
+                        <p data-photo-storage role="alert" hidden>Локальное хранилище недоступно. Оставьте приложение открытым до сохранения.</p>
+                        <progress data-photo-progress aria-label="Распознавание страниц" hidden></progress>
+                        <div data-photo-preview hidden>
+                            <h3>Предпросмотр</h3>
+                            <p>Проверьте распознавание и исправьте ошибки. Сохраните карточки в течение часа после загрузки.</p>
+                            <div data-photo-list></div>
+                            <button type="button" data-photo-save-all hidden>Сохранить все карточки</button>
+                        </div>
+                        <div class="actions">
+                            <button type="button" data-photo-poll hidden>Проверить состояние</button>
+                            <button type="button" data-photo-retry hidden>Продолжить распознавание</button>
+                            <button type="button" data-photo-cancel hidden>Отменить задание</button>
+                        </div>
+                    </details>
+
                     <details data-ai data-url="{{ path('api_ai_generate_cards') }}">
                         <summary>Создать карточки из текста с ИИ</summary>
                         <form data-ai-form>
@@ -85,6 +113,7 @@
                         <button type="button" data-ai-clear hidden>Удалить черновик и текст</button>
                         <template data-ai-card>
                             <form>
+                                <p data-source-pages hidden></p>
                                 <label>Вопрос <textarea name="front" rows="2" maxlength="4000" required></textarea></label>
                                 <label>Ответ <textarea name="back" rows="3" maxlength="4000" required></textarea></label>
                                 <div class="actions">

@@ -30,29 +30,7 @@ final readonly class GenerationQuota
     public function run(StudentAccount $account, ?string $clientId, string $fingerprint, callable $generate): array
     {
         $requestId = $clientId === null ? Uuid::v4()->toRfc4122() : strtolower($clientId);
-        $fresh = $this->em->getConnection()->transactional(function () use ($account, $requestId, $fingerprint): bool {
-            $this->em->lock($account, LockMode::PESSIMISTIC_WRITE);
-            $now = $this->clock->now();
-            $this->em->createQuery('DELETE FROM '.AiGeneration::class.' g WHERE g.createdAt <= :cutoff')
-                ->setParameter('cutoff', $now->sub(new \DateInterval('PT1H')), Types::DATETIMETZ_IMMUTABLE)
-                ->execute();
-
-            $existing = $this->em->find(AiGeneration::class, ['account' => $account, 'requestId' => $requestId]);
-            if ($existing !== null) {
-                if (!$existing->matches($fingerprint)) {
-                    throw new GenerationFailed('ai_request_conflict', 409);
-                }
-
-                return false;
-            }
-            if ($this->em->getRepository(AiGeneration::class)->count(['account' => $account]) >= $this->hourlyLimit) {
-                throw new GenerationFailed('ai_quota_exceeded', 429);
-            }
-            $this->em->persist(new AiGeneration($account, $requestId, $fingerprint, $now));
-            $this->em->flush();
-
-            return true;
-        });
+        $fresh = $this->reserve($account, $requestId, $fingerprint, 1);
 
         if ($clientId === null) {
             return $generate();
@@ -71,5 +49,41 @@ final readonly class GenerationQuota
         $this->cache->save($item->set($cards)->expiresAfter(600));
 
         return $cards;
+    }
+
+    public function reservePhotos(StudentAccount $account, int $batches): void
+    {
+        $id = Uuid::v4()->toRfc4122();
+        $this->reserve($account, $id, hash('sha256', 'photo:'.$id), $batches);
+    }
+
+    private function reserve(StudentAccount $account, string $requestId, string $fingerprint, int $units): bool
+    {
+        return $this->em->getConnection()->transactional(function () use ($account, $requestId, $fingerprint, $units): bool {
+            $this->em->lock($account, LockMode::PESSIMISTIC_WRITE);
+            $now = $this->clock->now();
+            $this->em->createQuery('DELETE FROM '.AiGeneration::class.' g WHERE g.createdAt <= :cutoff')
+                ->setParameter('cutoff', $now->sub(new \DateInterval('PT1H')), Types::DATETIMETZ_IMMUTABLE)
+                ->execute();
+
+            $existing = $this->em->find(AiGeneration::class, ['account' => $account, 'requestId' => $requestId]);
+            if ($existing !== null) {
+                if (!$existing->matches($fingerprint)) {
+                    throw new GenerationFailed('ai_request_conflict', 409);
+                }
+
+                return false;
+            }
+            if ($this->em->getRepository(AiGeneration::class)->count(['account' => $account]) + $units > $this->hourlyLimit) {
+                throw new GenerationFailed('ai_quota_exceeded', 429);
+            }
+            for ($i = 0; $i < $units; ++$i) {
+                $id = $i === 0 ? $requestId : Uuid::v4()->toRfc4122();
+                $this->em->persist(new AiGeneration($account, $id, $fingerprint, $now));
+            }
+            $this->em->flush();
+
+            return true;
+        });
     }
 }
