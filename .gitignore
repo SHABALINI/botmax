@@ -2,6 +2,11 @@ venv/
 __pycache__/
 *.pyc
 .env
+/.env.*
+!/.env.example
+/config/reference.php
+/var/
+/vendor/
 *.db
 *.sqlite3
 Команды для терминала.txt
