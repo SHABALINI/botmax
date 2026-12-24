@@ -4,6 +4,7 @@ __pycache__/
 .env
 /.env.*
 !/.env.example
+/.php-version
 /config/reference.php
 /var/
 /vendor/

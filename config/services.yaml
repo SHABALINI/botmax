@@ -1,3 +1,10 @@
+parameters:
+    env(MAX_BOT_TOKEN): ''
+    env(MAX_WEBHOOK_SECRET): ''
+    env(MAX_CA_FILE): ''
+    env(MINI_APP_URL): ''
+    env(VERIFICATION_DEMO_CHAT_ENABLED): '0'
+
 services:
     _defaults:
         autowire: true
@@ -7,4 +14,7 @@ services:
         resource: '../src/'
         exclude:
             - '../src/Entity/'
+            - '../src/Max/MaxDeliveryFailed.php'
             - '../src/Kernel.php'
+
+    App\Verification\VerificationCodeDelivery: '@App\Verification\ChatVerificationCodeDelivery'

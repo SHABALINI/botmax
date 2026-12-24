@@ -91,4 +91,18 @@ class VerificationCode
     {
         return $this->createdAt;
     }
+
+    public function recordAttempt(): void
+    {
+        if ($this->consumedAt !== null || $this->attemptsCount >= $this->maxAttempts) {
+            throw new \LogicException('Лимит попыток кода исчерпан или код погашен.');
+        }
+
+        ++$this->attemptsCount;
+    }
+
+    public function consume(\DateTimeImmutable $now): void
+    {
+        $this->consumedAt = $now;
+    }
 }
