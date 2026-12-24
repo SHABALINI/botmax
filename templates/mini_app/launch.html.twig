@@ -1,0 +1,14 @@
+{% extends 'base.html.twig' %}
+
+{% block body %}
+    <main id="mini-app-launch"
+          data-exchange-url="{{ path('mini_app_auth_max') }}"
+          data-app-url="{{ path('mini_app_shell') }}"
+          data-decks-url="{{ path('api_decks_list') }}">
+        <h1>ФлешКонспект</h1>
+        <p data-launch-status role="status">Входим через MAX…</p>
+        <noscript><p>Для входа включите JavaScript и откройте приложение из чата с ботом в MAX.</p></noscript>
+    </main>
+    <script src="https://st.max.ru/js/max-web-app.js" defer></script>
+    <script src="{{ app.request.basePath }}/mini-app.js" defer></script>
+{% endblock %}

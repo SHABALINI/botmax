@@ -118,6 +118,56 @@ php tests/max_verification.php
 - **Контекст для чата:** `AGENTS.md`, контроллеры бота и маршруты из Шагов 1–2.
     
 - **Готово, когда:** прямой запрос к `/app` и `/api/decks` без валидного токена отдаёт `401/403`, а верифицированный пользователь получает оболочку Mini App.
+
+##### Настройка и проверка Шага 3
+
+В настройках Mini App на платформе MAX укажи публичный HTTPS-адрес `/launch`. `MINI_APP_URL` по-прежнему указывает на бота, как на Шаге 2. Сервер сверяет подпись исходного `window.WebApp.initData` с `MAX_BOT_TOKEN`. `MAX_INIT_DATA_TTL` задаёт допустимую давность запуска в секундах (по умолчанию 300, диапазон от 1 до 900). Для времени MAX допускается до 30 секунд в будущем. [Валидация MAX](https://dev.max.ru/docs/webapps/validation)
+
+Bearer подписывается ключом, производным от `APP_SECRET`. Укажи отдельный для окружения случайный `APP_SECRET` длиной от 32 символов. `MINI_APP_TOKEN_TTL` задаёт срок действия Bearer в секундах (по умолчанию 900, диапазон от 1 до 3600). Сервер повторно проверяет текущую привязку на каждом запросе. Смена `APP_SECRET` отзывает все выданные Bearer-токены. После истечения срока открой приложение заново из чата с ботом.
+
+Клиент держит Bearer в замыкании JavaScript на странице `/launch` и передаёт его заголовком `Authorization` при загрузке `/app` и данных. Токен исчезает при перезагрузке страницы. XSS и любой скомпрометированный скрипт с доступом к странице могут перехватить токен или выполнять запросы от имени пользователя до истечения срока. CSP ограничивает загрузку скриптов, Twig экранирует контекст аккаунта, а названия колод выводятся через `textContent`. Используй HTTPS и исключи тела запросов обмена и заголовки `Authorization` из журналов прокси и приложения. Данные запуска MAX пригодны для повторного обмена только в пределах `MAX_INIT_DATA_TTL`, поэтому обращайся с ними как с учётными данными.
+
+`POST /api/auth/max` возвращает `401 invalid_init_data` для неверных данных запуска и `403 student_binding_required`, если в PostgreSQL нет подтверждённой привязки. Защищённые маршруты возвращают `401` без действующего Bearer. `GET /api/decks` показывает только колоды владельца. `GET /api/decks/{deckId}` и `GET /api/decks/{deckId}/cards/{cardId}` возвращают одинаковый `404 not_found` для отсутствующих и чужих ресурсов. Для вложенной карточки также проверяется её принадлежность к указанной колоде.
+
+Новых миграций на Шаге 3 нет. Укажи `DB_*` отдельной тестовой PostgreSQL в окружении процесса и выполни:
+
+```bash
+composer install
+php bin/console doctrine:migrations:migrate --no-interaction
+php bin/console doctrine:schema:validate
+APP_ENV=test APP_DEBUG=0 php bin/console cache:clear
+vendor/bin/phpunit --fail-on-skipped
+php tests/max_verification.php
+node --check public/mini-app.js
+```
+
+Пока Mini App не запущена в MAX, проверь владение отдельным тестом. Он создаёт два аккаунта и их колоды в тестовой PostgreSQL, получает Bearer первого аккаунта, проверяет `404` на колоде второго и удаляет созданные записи. Подставлять ID колоды вручную не нужно.
+
+```bash
+vendor/bin/phpunit --filter testVerifiedAccessAndOwnership --fail-on-skipped
+```
+
+Для ручной проверки подставь HTTPS-адрес приложения и свежее `initData` тестового запуска из MAX. Команды ниже выводят только HTTP-статусы. Для последнего запроса нужна существующая колода другого тестового аккаунта. Её числовой ID из `deck.id` в тестовой PostgreSQL укажи в `FOREIGN_DECK_ID`.
+
+```bash
+BASE_URL=https://your-mini-app.example
+status=(-sS -o /dev/null -w '%{http_code}\n')
+curl "${status[@]}" "$BASE_URL/launch"     # 200
+curl "${status[@]}" "$BASE_URL/app"        # 401
+curl "${status[@]}" "$BASE_URL/api/decks"  # 401
+curl "${status[@]}" -H 'Content-Type: application/json' \
+  --data '{"initData":"invalid"}' "$BASE_URL/api/auth/max"  # 401
+
+read -rs MAX_INIT_DATA
+BEARER=$(printf '%s' "$MAX_INIT_DATA" | jq -Rs '{initData: .}' |
+  curl -fsS -H 'Content-Type: application/json' --data-binary @- "$BASE_URL/api/auth/max" |
+  jq -er '.access_token')
+unset MAX_INIT_DATA
+printf 'Authorization: Bearer %s\n' "$BEARER" | curl "${status[@]}" -H @- "$BASE_URL/app"        # 200
+printf 'Authorization: Bearer %s\n' "$BEARER" | curl "${status[@]}" -H @- "$BASE_URL/api/decks"  # 200
+printf 'Authorization: Bearer %s\n' "$BEARER" | curl "${status[@]}" -H @- "$BASE_URL/api/decks/$FOREIGN_DECK_ID"  # 404
+unset BEARER
+```
     
 
 #### Шаг 4. CRUD колод, карточек, JSON-экспорт/импорт и IndexedDB-кэш

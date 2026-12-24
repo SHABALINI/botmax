@@ -3,6 +3,8 @@ parameters:
     env(MAX_WEBHOOK_SECRET): ''
     env(MAX_CA_FILE): ''
     env(MINI_APP_URL): ''
+    env(MAX_INIT_DATA_TTL): '300'
+    env(MINI_APP_TOKEN_TTL): '900'
     env(VERIFICATION_DEMO_CHAT_ENABLED): '0'
 
 services:

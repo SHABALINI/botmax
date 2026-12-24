@@ -1,0 +1,24 @@
+security:
+    providers:
+        student_accounts:
+            entity:
+                class: App\Entity\StudentAccount
+                property: id
+
+    firewalls:
+        public_endpoints:
+            pattern: '^/(?:launch|api/auth/max|webhook)$'
+            security: false
+        mini_app:
+            pattern: '^/(?:app|api)(?:/|$)'
+            stateless: true
+            provider: student_accounts
+            entry_point: App\Security\BearerUnauthorized
+            access_token:
+                token_handler: App\Security\MiniAppTokenHandler
+                token_extractors: header
+                failure_handler: App\Security\BearerUnauthorized
+
+    access_control:
+        - { path: '^/(?:launch|api/auth/max|webhook)$', roles: PUBLIC_ACCESS }
+        - { path: '^/(?:app|api)(?:/|$)', roles: IS_AUTHENTICATED_FULLY }

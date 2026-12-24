@@ -7,11 +7,12 @@ namespace App\Entity;
 use App\Repository\StudentAccountRepository;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
+use Symfony\Component\Security\Core\User\UserInterface;
 
 #[ORM\Entity(repositoryClass: StudentAccountRepository::class)]
 #[ORM\UniqueConstraint(name: 'uniq_student_account_max_user_id', fields: ['maxUserId'])]
 #[ORM\UniqueConstraint(name: 'uniq_student_account_login', fields: ['login'])]
-class StudentAccount
+class StudentAccount implements UserInterface
 {
     public const LOGIN_PATTERN = '/\Astud[0-9]{6}\z/';
 
@@ -42,6 +43,20 @@ class StudentAccount
     public function getId(): ?int
     {
         return $this->id;
+    }
+
+    public function getUserIdentifier(): string
+    {
+        return (string) $this->id;
+    }
+
+    public function getRoles(): array
+    {
+        return ['ROLE_USER'];
+    }
+
+    public function eraseCredentials(): void
+    {
     }
 
     public function getMaxUserId(): int

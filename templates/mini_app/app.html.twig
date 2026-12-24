@@ -1,0 +1,11 @@
+{% extends 'base.html.twig' %}
+
+{% block body %}
+    <main id="mini-app-shell">
+        <h1>ФлешКонспект</h1>
+        <p>Студенческий аккаунт <strong>{{ login }}</strong></p>
+        <h2>Колоды</h2>
+        <p data-decks-status role="status">Загружаем колоды…</p>
+        <ul data-decks></ul>
+    </main>
+{% endblock %}

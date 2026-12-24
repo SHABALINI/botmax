@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         cacheDirectory="var/phpunit">
+    <php>
+        <env name="KERNEL_CLASS" value="App\Kernel" force="true"/>
+        <env name="APP_ENV" value="test" force="true"/>
+        <env name="APP_DEBUG" value="0" force="true"/>
+        <env name="APP_SECRET" value="test-only-mini-app-secret-1234567890" force="true"/>
+        <env name="MAX_BOT_TOKEN" value="fake-max-mini-app-token" force="true"/>
+        <env name="MAX_WEBHOOK_SECRET" value="fake-webhook-test-secret" force="true"/>
+        <env name="MAX_INIT_DATA_TTL" value="300" force="true"/>
+        <env name="MINI_APP_TOKEN_TTL" value="900" force="true"/>
+    </php>
+    <testsuites>
+        <testsuite name="unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="functional">
+            <directory>tests/Functional</directory>
+        </testsuite>
+    </testsuites>
+</phpunit>
