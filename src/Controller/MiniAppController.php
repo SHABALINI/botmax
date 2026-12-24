@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
+use App\Ai\CardGenerator;
 use App\Entity\StudentAccount;
 use App\Max\MaxInitDataValidator;
 use App\Repository\StudentAccountRepository;
@@ -73,11 +74,12 @@ final class MiniAppController
     }
 
     #[Route('/app', name: 'mini_app_shell', methods: ['GET'])]
-    public function app(#[CurrentUser] StudentAccount $account): Response
+    public function app(#[CurrentUser] StudentAccount $account, CardGenerator $generator): Response
     {
         return new Response($this->twig->render('mini_app/app.html.twig', [
             'login' => $account->getLogin(),
             'accountId' => $account->getId(),
+            'ai' => $generator->isConfigured() ? ['maxTextLength' => $generator->maxTextLength, 'maxCards' => $generator->maxCards] : null,
         ]), headers: self::PRIVATE_HEADERS + [
             'Content-Security-Policy' => "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             'Referrer-Policy' => 'no-referrer',

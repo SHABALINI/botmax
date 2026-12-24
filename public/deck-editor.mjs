@@ -1,6 +1,11 @@
 import { deckCache } from './deck-cache.mjs';
+import { aiDrafts } from './ai-drafts.mjs';
 
 const errors = {
+    ai_quota_exceeded: 'Лимит генераций за час исчерпан. Попробуйте позже.',
+    ai_invalid_response: 'ИИ вернул некорректные карточки. Попробуйте сократить текст или число карточек.',
+    ai_unavailable: 'Генерация временно недоступна. Попробуйте позже.',
+    ai_request_conflict: 'Предыдущий результат пока недоступен или срок его хранения истёк. Следующий запрос начнёт новую генерацию.',
     invalid_data: 'Проверьте заполненные поля или формат JSON.',
     import_conflict: 'Колода с этим идентификатором уже существует и была изменена.',
     conflict: 'В этой колоде уже есть карточка с таким вопросом и ответом.',
@@ -21,7 +26,7 @@ function listButton(label, onClick) {
     return item;
 }
 
-export async function openEditor(shell, decksUrl, request) {
+export async function openEditor(shell, decksUrl, request, generateCards) {
     const get = (name) => shell.querySelector(`[data-${name}]`);
     const field = (form, name) => get(form).elements.namedItem(name);
     const status = get('status');
@@ -41,6 +46,11 @@ export async function openEditor(shell, decksUrl, request) {
 
     const url = (id) => `${decksUrl}/${id}`;
     const cardsUrl = () => `${url(deck.id)}/cards`;
+    const createCard = (content) => json(cardsUrl(), 'POST', content);
+    const drafts = generateCards && aiDrafts(get, cache, run, generateCards, async (content) => {
+        const saved = await createCard(content);
+        commit(deck, [...cards, saved]);
+    });
 
     async function json(path, method = 'GET', data) {
         const body = data === undefined ? undefined : JSON.stringify(data);
@@ -66,7 +76,7 @@ export async function openEditor(shell, decksUrl, request) {
         }
     }
 
-    async function run(action) {
+    async function run(action, feedback = status) {
         if (busy) {
             return;
         }
@@ -74,11 +84,12 @@ export async function openEditor(shell, decksUrl, request) {
         usingCache = false;
         workspace.disabled = true;
         status.textContent = '';
+        feedback.textContent = '';
         try {
             const message = await action();
-            status.textContent = usingCache ? 'Показаны колоды из кэша. Проверьте подключение.' : (message ?? '');
+            feedback.textContent = usingCache ? 'Показаны колоды из кэша. Проверьте подключение.' : (message ?? '');
         } catch (error) {
-            status.textContent = errors[error.message] ?? 'Не удалось выполнить запрос. Проверьте подключение и попробуйте ещё раз.';
+            feedback.textContent = errors[error.message] ?? 'Не удалось выполнить запрос. Проверьте подключение и попробуйте ещё раз.';
         } finally {
             busy = false;
             workspace.disabled = false;
@@ -139,7 +150,7 @@ export async function openEditor(shell, decksUrl, request) {
         get('export').setAttribute('aria-expanded', 'false');
     }
 
-    function showDeck(selected, nextCards) {
+    async function showDeck(selected, nextCards) {
         deck = selected;
         cards = nextCards;
         training = false;
@@ -149,11 +160,12 @@ export async function openEditor(shell, decksUrl, request) {
         hideExport();
         field('rename', 'title').value = deck?.title ?? '';
         edit();
+        await drafts?.open(deck);
     }
 
     async function selectDeck(selected) {
         const data = await cached(`${url(selected.id)}/cards`);
-        showDeck(selected, data.cards);
+        await showDeck(selected, data.cards);
     }
 
     function render() {
@@ -260,7 +272,7 @@ export async function openEditor(shell, decksUrl, request) {
         }
         const created = await json(decksUrl, 'POST', { title: field('new-deck', 'title').value });
         field('new-deck', 'title').value = '';
-        showDeck(created, []);
+        await showDeck(created, []);
         commit(created);
         return 'Колода создана.';
     });
@@ -284,7 +296,7 @@ export async function openEditor(shell, decksUrl, request) {
             sourcePages: pages.map(Number),
         };
         const updated = editingId === null
-            ? await json(cardsUrl(), 'POST', content)
+            ? await createCard(content)
             : await json(`${cardsUrl()}/${editingId}`, 'PATCH', content);
         const nextCards = editingId === null ? [...cards, updated] : cards.map((card) => card.id === updated.id ? updated : card);
         edit();
@@ -316,7 +328,7 @@ export async function openEditor(shell, decksUrl, request) {
             void cache.remove(cardsUrl());
             decks = decks.filter(({ id }) => id !== deck.id);
             void cache.put(decksUrl, { decks });
-            showDeck(null, []);
+            await showDeck(null, []);
             render();
             saveDraft();
             return 'Колода удалена.';

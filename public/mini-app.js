@@ -129,7 +129,12 @@
             }
             const { openEditor } = await import('./deck-editor.mjs');
             launch.replaceWith(shell);
-            await openEditor(shell, decksUrl, authenticatedFetch);
+            const ai = shell.querySelector('[data-ai]');
+            const generateCards = ai && (async (data) => {
+                const response = await authenticatedFetch(ai.dataset.url, 'POST', JSON.stringify(data));
+                return (await response.json()).cards;
+            });
+            await openEditor(shell, decksUrl, authenticatedFetch, generateCards);
         } catch (error) {
             const message = error.status === 403
                 ? 'Сначала подтвердите студенческий логин в чате с ботом.'

@@ -6,6 +6,16 @@ parameters:
     env(MAX_INIT_DATA_TTL): '300'
     env(MINI_APP_TOKEN_TTL): '900'
     env(VERIFICATION_DEMO_CHAT_ENABLED): '0'
+    env(AI_ENABLED): '0'
+    env(AI_ENDPOINT): ''
+    env(AI_API_KEY): ''
+    env(AI_MODEL): ''
+    env(AI_TIMEOUT_SECONDS): '15'
+    env(AI_MAX_RETRIES): '1'
+    env(AI_MAX_TOKENS): '1500'
+    env(AI_MAX_TEXT_LENGTH): '6000'
+    env(AI_MAX_CARDS): '8'
+    env(AI_REQUESTS_PER_HOUR): '10'
 
 services:
     _defaults:
@@ -17,6 +27,29 @@ services:
         exclude:
             - '../src/Entity/'
             - '../src/Max/MaxDeliveryFailed.php'
+            - '../src/Ai/GenerationFailed.php'
             - '../src/Kernel.php'
 
     App\Verification\VerificationCodeDelivery: '@App\Verification\ChatVerificationCodeDelivery'
+
+    ai.metrics:
+        class: Symfony\Component\HttpKernel\Log\Logger
+        arguments: ['info']
+
+    App\Ai\CardGenerator:
+        arguments:
+            $logger: '@ai.metrics'
+            $enabled: '%env(bool:AI_ENABLED)%'
+            $endpoint: '%env(AI_ENDPOINT)%'
+            $apiKey: '%env(AI_API_KEY)%'
+            $model: '%env(AI_MODEL)%'
+            $timeout: '%env(int:AI_TIMEOUT_SECONDS)%'
+            $maxRetries: '%env(int:AI_MAX_RETRIES)%'
+            $maxTokens: '%env(int:AI_MAX_TOKENS)%'
+            $maxTextLength: '%env(int:AI_MAX_TEXT_LENGTH)%'
+            $maxCards: '%env(int:AI_MAX_CARDS)%'
+
+    App\Ai\GenerationQuota:
+        arguments:
+            $hourlyLimit: '%env(int:AI_REQUESTS_PER_HOUR)%'
+            $cache: '@cache.app'

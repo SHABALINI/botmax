@@ -15,6 +15,11 @@ use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
 use Symfony\Component\Clock\Clock;
 use Symfony\Component\Clock\ClockInterface;
 use Symfony\Component\Clock\MockClock;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\JsonMockResponse;
+use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\Uid\Uuid;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 final class MiniAppTest extends WebTestCase
 {
@@ -344,6 +349,106 @@ final class MiniAppTest extends WebTestCase
         $this->browser->jsonRequest('POST', '/webhook', [], ['HTTP_X_MAX_BOT_API_SECRET' => 'fake-webhook-test-secret']);
         self::assertResponseStatusCodeSame(400);
         self::assertSame(['ok' => false], $this->responseData());
+    }
+
+    public function testAiPreviewOwnershipQuotaAndManualSave(): void
+    {
+        $this->browser->disableReboot();
+        $calls = [];
+        $card = ['front' => '<b>Что такое фотосинтез?</b>', 'back' => 'Превращение энергии света в химическую.'];
+        $http = new MockHttpClient(static function (string $method, string $url, array $options) use (&$calls, $card): MockResponse {
+            self::assertSame('POST', $method);
+            self::assertSame('https://provider.invalid/chat/completions', $url);
+            $calls[] = json_decode($options['body'], true, flags: JSON_THROW_ON_ERROR);
+
+            return new JsonMockResponse(['choices' => [['message' => ['content' => json_encode(['cards' => [$card]])]]]]);
+        });
+        self::getContainer()->set(HttpClientInterface::class, $http);
+        $owner = $this->student('stud123480');
+        $other = $this->student('stud123481');
+        [$ownId] = $this->deck($owner, 'Биология');
+        [$otherId] = $this->deck($other, 'Химия');
+        $token = $this->tokenFor($owner);
+        $path = '/api/ai/generate-cards';
+        $body = ['deck_id' => $ownId, 'text' => 'Текст о фотосинтезе', 'count' => 2, 'request_id' => (string) Uuid::v4()];
+
+        $this->getWithToken('/app', $token);
+        self::assertCount(1, $this->browser->getCrawler()->filterXPath('//details[@data-ai and @data-url="/api/ai/generate-cards"]'));
+        self::assertStringNotContainsString('fake-test-ai-key', (string) $this->browser->getResponse()->getContent());
+        $this->browser->jsonRequest('POST', $path, $body);
+        self::assertResponseStatusCodeSame(401);
+        foreach ([$otherId, 9999999999] as $deckId) {
+            self::assertSame(['error' => 'not_found'], $this->api('POST', $path, $token, ['deck_id' => $deckId] + $body, 404));
+        }
+        foreach ([['count' => 9], ['count' => 0], ['count' => '2'], ['text' => '  '], ['text' => str_repeat('я', 6001)],
+            ['request_id' => 'bad'], ['model' => 'other'], ['deck_id' => null]] as $invalid) {
+            self::assertSame(['error' => 'invalid_data'], $this->api('POST', $path, $token, $invalid + $body, 400));
+        }
+        self::assertSame([], $calls);
+
+        $preview = $this->api('POST', $path, $token, $body);
+        self::assertResponseHeaderSame('Cache-Control', 'no-store, private');
+        self::assertSame(['cards' => [$card]], $preview);
+        self::assertSame($preview, $this->api('POST', $path, $token, $body));
+        self::assertSame(['error' => 'ai_request_conflict'], $this->api('POST', $path, $token, ['text' => 'Другой'] + $body, 409));
+        self::assertCount(1, $calls);
+        self::assertSame($body['text'], $calls[0]['messages'][1]['content']);
+        foreach ([$owner->getLogin(), (string) $owner->getMaxUserId(), $token, $body['request_id']] as $private) {
+            self::assertStringNotContainsString($private, json_encode($calls, JSON_THROW_ON_ERROR));
+        }
+
+        $cardsPath = "/api/decks/$ownId/cards";
+        self::assertCount(1, $this->api('GET', $cardsPath, $token)['cards']);
+        $edited = ['front' => 'Что такое фотосинтез?'] + $preview['cards'][0];
+        $created = $this->api('POST', $cardsPath, $token, $edited, 201);
+        self::assertSame($edited['front'], $created['front']);
+        self::assertSame(['error' => 'conflict'], $this->api('POST', $cardsPath, $token, $edited, 409));
+        self::assertCount(2, $this->api('GET', $cardsPath, $token)['cards']);
+
+        $this->api('POST', $path, $token, ['deck_id' => $ownId, 'text' => 'Ещё текст']);
+        self::assertSame(['error' => 'ai_quota_exceeded'], $this->api('POST', $path, $token, ['deck_id' => $ownId, 'text' => 'Ещё текст'], 429));
+        self::assertCount(2, $calls);
+        self::assertSame($preview, $this->api('POST', $path, $this->tokenFor($other), ['deck_id' => $otherId] + $body));
+        self::assertCount(3, $calls);
+        $this->clock->sleep(3601);
+        $this->exchange(MaxLaunchData::forUser($owner->getMaxUserId(), MaxLaunchData::NOW + 3601));
+        $this->api('POST', $path, $this->responseData()['access_token'], $body);
+        self::assertCount(4, $calls);
+    }
+
+    public function testAiInvalidResponseAndFailureConsumeQuota(): void
+    {
+        $this->browser->disableReboot();
+        self::getContainer()->set(HttpClientInterface::class, new MockHttpClient([
+            new MockResponse('broken'),
+            new JsonMockResponse(['choices' => [['message' => ['content' => '{"cards":[{"front":"private"}]}']]]]),
+        ]));
+        $owner = $this->student('stud123482');
+        [$id] = $this->deck($owner, 'Колода');
+        $token = $this->tokenFor($owner);
+        $body = ['deck_id' => $id, 'text' => 'Текст'];
+        foreach ([502, 502, 429] as $expected) {
+            $error = $this->api('POST', '/api/ai/generate-cards', $token, $body, $expected);
+            self::assertSame(['error' => $expected === 502 ? 'ai_invalid_response' : 'ai_quota_exceeded'], $error);
+        }
+        self::assertCount(1, $this->api('GET', "/api/decks/$id/cards", $token)['cards']);
+    }
+
+    public function testProviderRejectionIsNotABearerFailureAndRevokedAccountCannotGenerate(): void
+    {
+        $owner = $this->student('stud123483');
+        [$id] = $this->deck($owner, 'Колода');
+        $token = $this->tokenFor($owner);
+        $path = '/api/ai/generate-cards';
+        $body = ['deck_id' => $id, 'text' => 'Конспект'];
+        $this->browser->disableReboot();
+        self::getContainer()->set(HttpClientInterface::class, new MockHttpClient(
+            new MockResponse('internal provider details', ['http_code' => 401]),
+        ));
+        self::assertSame(['error' => 'ai_unavailable'], $this->api('POST', $path, $token, $body, 503));
+
+        $this->db->update('student_account', ['login' => null, 'verified_at' => null], ['id' => $owner->getId()]);
+        self::assertSame(['error' => 'invalid_token'], $this->api('POST', $path, $token, $body, 401));
     }
 
     private function api(string $method, string $path, string $token, ?array $body = null, int $expected = 200): array

@@ -62,6 +62,40 @@
                     </div>
                 </section>
 
+                {% if ai %}
+                    <details data-ai data-url="{{ path('api_ai_generate_cards') }}">
+                        <summary>Создать карточки из текста с ИИ</summary>
+                        <form data-ai-form>
+                            <p>Текст получит ИИ-провайдер. Уберите личные данные и секреты. Приложение сохранит черновик на этом устройстве, если доступно локальное хранилище.</p>
+                            <label>Конспект (до {{ ai.maxTextLength }} символов)
+                                <textarea name="notes" rows="6" maxlength="{{ ai.maxTextLength }}" required></textarea>
+                            </label>
+                            <label>Сколько карточек создать (до {{ ai.maxCards }})
+                                <input name="count" type="number" inputmode="numeric" min="1" max="{{ ai.maxCards }}" value="{{ min(5, ai.maxCards) }}" required>
+                            </label>
+                            <button>Подготовить черновики</button>
+                        </form>
+                        <p data-ai-status role="status"></p>
+                        <p data-ai-storage role="alert" hidden>Не удалось сохранить черновик на устройстве. Скопируйте текст перед выходом.</p>
+                        <div data-ai-preview hidden>
+                            <h3>Предпросмотр</h3>
+                            <p>Проверьте факты и исправьте ошибки. Сохраните нужные карточки по одной.</p>
+                            <div data-ai-list></div>
+                        </div>
+                        <button type="button" data-ai-clear hidden>Удалить черновик и текст</button>
+                        <template data-ai-card>
+                            <form>
+                                <label>Вопрос <textarea name="front" rows="2" maxlength="4000" required></textarea></label>
+                                <label>Ответ <textarea name="back" rows="3" maxlength="4000" required></textarea></label>
+                                <div class="actions">
+                                    <button>Сохранить карточку</button>
+                                    <button type="button">Пропустить</button>
+                                </div>
+                            </form>
+                        </template>
+                    </details>
+                {% endif %}
+
                 <h3>Карточки</h3>
                 <ul data-cards></ul>
                 <form data-card-form>

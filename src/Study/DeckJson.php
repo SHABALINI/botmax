@@ -134,7 +134,7 @@ final class DeckJson
         return $value?->setTimezone(new \DateTimeZone('UTC'))->format(DATE_ATOM);
     }
 
-    private static function fields(mixed $value, array $fields): array
+    public static function fields(mixed $value, array $fields): array
     {
         if (!$value instanceof \stdClass || array_diff(array_keys(get_object_vars($value)), $fields) !== []) {
             throw new \InvalidArgumentException();
@@ -143,7 +143,7 @@ final class DeckJson
         return get_object_vars($value);
     }
 
-    private static function text(mixed $value, int $maxLength): string
+    public static function text(mixed $value, int $maxLength): string
     {
         if (!is_string($value) || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $value) === 1
             || preg_match('/\S/u', $value) !== 1 || mb_strlen(trim($value), 'UTF-8') > $maxLength) {

@@ -83,3 +83,28 @@ li {
 [hidden] {
     display: none !important;
 }
+
+[data-ai] {
+    padding: 0.85rem 1rem;
+    border-radius: 0.75rem;
+    border: 1px solid GrayText;
+    background: color-mix(in srgb, Highlight 5%, Canvas);
+}
+
+[data-ai] summary {
+    font-weight: 600;
+    cursor: pointer;
+}
+
+[data-ai] input[type="number"] {
+    width: 6rem;
+}
+
+[data-ai-list] form {
+    border-top: 1px solid GrayText;
+    padding-top: 0.5rem;
+}
+
+[data-ai-status]:empty {
+    display: none;
+}

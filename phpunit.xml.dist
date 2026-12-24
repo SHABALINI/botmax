@@ -12,6 +12,16 @@
         <env name="MAX_WEBHOOK_SECRET" value="fake-webhook-test-secret" force="true"/>
         <env name="MAX_INIT_DATA_TTL" value="300" force="true"/>
         <env name="MINI_APP_TOKEN_TTL" value="900" force="true"/>
+        <env name="AI_ENABLED" value="1" force="true"/>
+        <env name="AI_ENDPOINT" value="https://provider.invalid/chat/completions" force="true"/>
+        <env name="AI_API_KEY" value="fake-test-ai-key" force="true"/>
+        <env name="AI_MODEL" value="test-model" force="true"/>
+        <env name="AI_REQUESTS_PER_HOUR" value="2" force="true"/>
+        <env name="AI_MAX_TEXT_LENGTH" value="6000" force="true"/>
+        <env name="AI_MAX_CARDS" value="8" force="true"/>
+        <env name="AI_MAX_RETRIES" value="1" force="true"/>
+        <env name="AI_MAX_TOKENS" value="1500" force="true"/>
+        <env name="AI_TIMEOUT_SECONDS" value="15" force="true"/>
     </php>
     <testsuites>
         <testsuite name="unit">
