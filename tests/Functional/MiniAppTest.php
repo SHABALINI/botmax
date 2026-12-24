@@ -101,6 +101,8 @@ final class MiniAppTest extends WebTestCase
         self::assertResponseIsSuccessful();
         self::assertSame('stud123451', $this->browser->getCrawler()->filterXPath('//main[@id="mini-app-shell"]//strong')->text());
         self::assertResponseHeaderSame('Cache-Control', 'no-store, private');
+        self::assertResponseHeaderSame('X-Content-Type-Options', 'nosniff');
+        self::assertStringContainsString("frame-ancestors 'none'", $this->browser->getResponse()->headers->get('Content-Security-Policy'));
         self::assertStringNotContainsString($token, (string) $this->browser->getResponse()->getContent());
 
         $this->getWithToken('/api/decks', $token);
@@ -149,6 +151,214 @@ final class MiniAppTest extends WebTestCase
         self::assertResponseStatusCodeSame(403);
     }
 
+    public function testDeckAndCardLifecycle(): void
+    {
+        $token = $this->tokenFor($this->student('stud123454'));
+        $created = $this->api('POST', '/api/decks', $token, ['title' => ' <b>Физика</b> '], 201);
+        $deckUrl = '/api/decks/'.$created['id'];
+        self::assertSame('<b>Физика</b>', $created['title']);
+        self::assertSame(1, $created['schemaVersion']);
+        self::assertSame(['total' => 0, 'due' => 0, 'reviewed' => 0], $created['counts']);
+        $renamed = $this->api('PATCH', $deckUrl, $token, ['title' => 'Механика']);
+        self::assertSame($created['externalId'], $renamed['externalId']);
+        self::assertSame('Механика', $renamed['title']);
+
+        $content = ['front' => '<svg onload=alert(1)>', 'back' => "  Сила\r\nравна  ", 'sourcePages' => [3, 1, 3]];
+        $card = $this->api('POST', $deckUrl.'/cards', $token, $content, 201);
+        $cardUrl = $deckUrl.'/cards/'.$card['id'];
+        self::assertSame([1, 3], $card['sourcePages']);
+        self::assertSame("Сила\nравна", $card['back']);
+        self::assertSame($content['front'], $card['front']);
+        self::assertSame($card, $this->api('GET', $cardUrl, $token));
+        self::assertSame([$card], $this->api('GET', $deckUrl.'/cards', $token)['cards']);
+        self::assertSame(['error' => 'conflict'], $this->api('POST', $deckUrl.'/cards', $token, $content, 409));
+
+        $another = $this->api('POST', $deckUrl.'/cards', $token, ['front' => 'Другая', 'back' => 'Карточка'], 201);
+        self::assertSame(['error' => 'conflict'], $this->api('PATCH', $deckUrl.'/cards/'.$another['id'], $token, $content, 409));
+        self::assertSame('Карточка', $this->api('GET', $deckUrl.'/cards/'.$another['id'], $token)['back']);
+
+        $edited = $this->api('PATCH', $cardUrl, $token, ['back' => 'Исправлено']);
+        self::assertSame('Исправлено', $edited['back']);
+        self::assertSame($card['externalId'], $edited['externalId']);
+        self::assertSame($card['sourcePages'], $edited['sourcePages']);
+        self::assertSame(2, $this->api('GET', $deckUrl, $token)['counts']['due']);
+
+        $this->api('DELETE', $cardUrl, $token, expected: 204);
+        self::assertSame(['error' => 'not_found'], $this->api('GET', $cardUrl, $token, expected: 404));
+        $this->api('DELETE', $deckUrl, $token, expected: 204);
+        self::assertSame(['decks' => []], $this->api('GET', '/api/decks', $token));
+        self::assertSame(0, (int) $this->db->fetchOne('SELECT COUNT(*) FROM card WHERE deck_id = ?', [$created['id']]));
+    }
+
+    public function testAllWritesAndExportsRequireOwnership(): void
+    {
+        $owner = $this->student('stud123455');
+        $other = $this->student('stud123456');
+        [$deckId, $cardId] = $this->deck($owner, 'Своя');
+        [$sameOwnerDeckId, $sameOwnerCardId] = $this->deck($owner, 'Другая своя');
+        [$foreignDeckId, $foreignCardId] = $this->deck($other, 'Чужая');
+        $token = $this->tokenFor($owner);
+        $foreign = '/api/decks/'.$foreignDeckId;
+        $own = '/api/decks/'.$deckId;
+
+        foreach (['PATCH', 'DELETE'] as $method) {
+            self::assertSame(['error' => 'not_found'], $this->api($method, $foreign, $token, expected: 404));
+        }
+        self::assertSame(['error' => 'not_found'], $this->api('GET', $foreign.'/export', $token, expected: 404));
+        foreach (['GET', 'POST'] as $method) {
+            self::assertSame(['error' => 'not_found'], $this->api($method, $foreign.'/cards', $token, expected: 404));
+        }
+        foreach ([
+            "$foreign/cards/$foreignCardId",
+            "$own/cards/$foreignCardId",
+            "$own/cards/$sameOwnerCardId",
+            "/api/decks/$sameOwnerDeckId/cards/$cardId",
+        ] as $path) {
+            foreach (['GET', 'PATCH', 'DELETE'] as $method) {
+                self::assertSame(['error' => 'not_found'], $this->api($method, $path, $token, expected: 404));
+            }
+            self::assertSame(['error' => 'not_found'], $this->api('POST', $path.'/review', $token, expected: 404));
+        }
+
+        foreach ([
+            ['POST', '/api/decks'], ['POST', '/api/decks/import'], ['PATCH', $own], ['DELETE', $own],
+            ['GET', "$own/export"], ['POST', "$own/cards"], ['GET', "$own/cards"],
+            ['PATCH', "$own/cards/$cardId"], ['DELETE', "$own/cards/$cardId"],
+            ['POST', "$own/cards/$cardId/review"], ['POST', '/api/auth/refresh'],
+        ] as [$method, $path]) {
+            $this->browser->request($method, $path);
+            self::assertResponseStatusCodeSame(401);
+            self::assertSame(['error' => 'bearer_required'], $this->responseData());
+        }
+    }
+
+    public function testRejectsInvalidJsonAndImportsWithoutOverwriting(): void
+    {
+        $owner = $this->student('stud123457');
+        $other = $this->student('stud123458');
+        [$deckId] = $this->deck($owner, 'Исходная');
+        $token = $this->tokenFor($owner);
+        $otherToken = $this->tokenFor($other);
+
+        foreach ([['title' => 3], ['title' => ' '], ['title' => "Строка\0"], ['title' => 'Колода', 'id' => 2]] as $body) {
+            self::assertSame(['error' => 'invalid_data'], $this->api('POST', '/api/decks', $token, $body, 400));
+        }
+        foreach ([
+            ['front' => 'X', 'back' => 'Y', 'sourcePages' => [0]],
+            ['front' => 'X', 'back' => 'Y', 'sourcePages' => (object) [1]],
+            ['front' => str_repeat('я', 4001), 'back' => 'Y'],
+        ] as $body) {
+            self::assertSame(['error' => 'invalid_data'], $this->api('POST', "/api/decks/$deckId/cards", $token, $body, 400));
+        }
+
+        $data = $this->api('GET', "/api/decks/$deckId/export", $token);
+        self::assertResponseHeaderSame('Content-Disposition', 'attachment; filename="deck-'.$data['externalId'].'.json"');
+        self::assertArrayNotHasKey('id', $data);
+        self::assertArrayNotHasKey('review', $data['cards'][0]);
+        self::assertSame($deckId, $this->api('POST', '/api/decks/import', $token, $data)['id']);
+
+        $copy = $this->api('POST', '/api/decks/import', $otherToken, $data, 201);
+        self::assertNotSame($deckId, $copy['id']);
+        self::assertSame($data['externalId'], $copy['externalId']);
+        self::assertSame($copy, $this->api('POST', '/api/decks/import', $otherToken, $data));
+        self::assertSame($data['cards'][0]['externalId'], $this->api('GET', '/api/decks/'.$copy['id'].'/cards', $otherToken)['cards'][0]['externalId']);
+
+        $this->api('PATCH', '/api/decks/'.$copy['id'], $otherToken, ['title' => 'Исправленная']);
+        self::assertSame(['error' => 'import_conflict'], $this->api('POST', '/api/decks/import', $otherToken, $data, 409));
+        self::assertSame('Исправленная', $this->api('GET', '/api/decks/'.$copy['id'], $otherToken)['title']);
+
+        $bad = $data;
+        $bad['cards'][] = $bad['cards'][0];
+        $bad['externalId'] = '7526c3d4-bc37-4bab-91b7-69e8d2a117ab';
+        self::assertSame(['error' => 'invalid_data'], $this->api('POST', '/api/decks/import', $otherToken, $bad, 400));
+        $bad = array_replace($data, ['externalId' => $bad['externalId'], 'updatedAt' => "bad\0date"]);
+        self::assertSame(['error' => 'invalid_data'], $this->api('POST', '/api/decks/import', $otherToken, $bad, 400));
+        self::assertCount(1, $this->api('GET', '/api/decks', $otherToken)['decks']);
+    }
+
+    public function testReviewPersistsAndRejectsStaleOrPrematureRatings(): void
+    {
+        $owner = $this->student('stud123459');
+        [$deckId, $cardId] = $this->deck($owner, 'Повторение');
+        $token = $this->tokenFor($owner);
+        $cardUrl = "/api/decks/$deckId/cards/$cardId";
+        $path = $cardUrl.'/review';
+
+        self::assertSame(['error' => 'invalid_data'], $this->api('POST', $path, $token, ['rating' => 'done', 'reviewCount' => 0], 400));
+        self::assertSame(['error' => 'invalid_data'], $this->api('POST', $path, $token, ['rating' => 'good', 'reviewCount' => '0'], 400));
+        $result = $this->api('POST', $path, $token, ['rating' => 'again', 'reviewCount' => 0]);
+        self::assertSame(['count' => 1, 'dueAt' => gmdate(DATE_ATOM, MaxLaunchData::NOW + 600), 'lastRating' => 'again'], $result['card']['review']);
+        self::assertSame(['total' => 1, 'due' => 0, 'reviewed' => 1], $result['deck']['counts']);
+        foreach ([0, 1] as $count) {
+            self::assertSame(['error' => 'review_conflict'], $this->api('POST', $path, $token, ['rating' => 'good', 'reviewCount' => $count], 409));
+        }
+
+        $this->clock->sleep(600);
+        self::assertSame(1, $this->api('GET', '/api/decks', $token)['decks'][0]['counts']['due']);
+        self::assertSame(['error' => 'review_conflict'], $this->api('POST', $path, $token, ['rating' => 'good', 'reviewCount' => 0], 409));
+        $result = $this->api('POST', $path, $token, ['rating' => 'good', 'reviewCount' => 1]);
+        self::assertSame(['count' => 2, 'dueAt' => gmdate(DATE_ATOM, MaxLaunchData::NOW + 600 + 86400), 'lastRating' => 'good'], $result['card']['review']);
+        self::assertSame($result['card'], $this->api('GET', $cardUrl, $token));
+    }
+
+    public function testRefreshExpiresAtSessionLimitAndChecksBinding(): void
+    {
+        $owner = $this->student('stud123460');
+        $original = $token = $this->tokenFor($owner);
+        for ($i = 1; $i <= 4; ++$i) {
+            $this->clock->sleep(850);
+            $renewed = $this->api('POST', '/api/auth/refresh', $token);
+            self::assertSame($i === 4 ? 200 : 900, $renewed['expires_in']);
+            self::assertResponseHeaderSame('Cache-Control', 'no-store, private');
+            $token = $renewed['access_token'];
+        }
+
+        $this->api('POST', '/api/auth/refresh', $original, expected: 401);
+        $this->api('GET', '/api/decks', $token);
+        $this->clock->sleep(200);
+        $this->api('POST', '/api/auth/refresh', $token, expected: 401);
+
+        $this->clock->modify('@'.MaxLaunchData::NOW);
+        $this->db->update('student_account', ['login' => null, 'verified_at' => null], ['id' => $owner->getId()]);
+        self::assertSame(['error' => 'invalid_token'], $this->api('POST', '/api/auth/refresh', $original, expected: 401));
+    }
+
+    public function testCspAndWebhookSecretRemainEnforced(): void
+    {
+        $this->browser->request('GET', '/launch');
+        self::assertResponseHeaderSame('X-Content-Type-Options', 'nosniff');
+        $csp = $this->browser->getResponse()->headers->get('Content-Security-Policy');
+        self::assertStringContainsString('https://st.max.ru/js/max-web-app.js', $csp);
+        self::assertStringContainsString("script-src-attr 'none'", $csp);
+        self::assertStringContainsString('frame-ancestors https://max.ru https://*.max.ru', $csp);
+        self::assertStringNotContainsString('unsafe-inline', $csp);
+
+        foreach (['wrong', ''] as $secret) {
+            $this->browser->jsonRequest('POST', '/webhook', ['update_type' => 'ignored'], [
+                'HTTP_X_MAX_BOT_API_SECRET' => $secret,
+                'HTTP_AUTHORIZATION' => 'Bearer ignored',
+            ]);
+            self::assertResponseStatusCodeSame(403);
+            self::assertSame(['ok' => false], $this->responseData());
+        }
+        $this->browser->jsonRequest('POST', '/webhook', [], ['HTTP_X_MAX_BOT_API_SECRET' => 'fake-webhook-test-secret']);
+        self::assertResponseStatusCodeSame(400);
+        self::assertSame(['ok' => false], $this->responseData());
+    }
+
+    private function api(string $method, string $path, string $token, ?array $body = null, int $expected = 200): array
+    {
+        $headers = ['HTTP_AUTHORIZATION' => 'Bearer '.$token];
+        if ($body === null) {
+            $this->browser->request($method, $path, server: $headers);
+        } else {
+            $this->browser->jsonRequest($method, $path, $body, $headers);
+        }
+        self::assertResponseStatusCodeSame($expected);
+
+        return $expected === 204 ? [] : $this->responseData();
+    }
+
     private function assertInvalidToken(string $path, string $token): void
     {
         $this->getWithToken($path, $token);
@@ -167,6 +377,7 @@ final class MiniAppTest extends WebTestCase
         self::assertResponseIsSuccessful();
         self::assertResponseHeaderSame('Cache-Control', 'no-store, private');
         $data = $this->responseData();
+        self::assertSame($account->getId(), $data['account_id']);
         self::assertSame('Bearer', $data['token_type']);
         self::assertSame(900, $data['expires_in']);
 

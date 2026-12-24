@@ -12,11 +12,14 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Routing\Attribute\Route;
+use Symfony\Component\Security\Http\AccessToken\HeaderAccessTokenExtractor;
 use Symfony\Component\Security\Http\Attribute\CurrentUser;
 use Twig\Environment;
 
 final class MiniAppController
 {
+    private const PRIVATE_HEADERS = ['Cache-Control' => 'no-store, private', 'X-Content-Type-Options' => 'nosniff'];
+
     public function __construct(private readonly Environment $twig)
     {
     }
@@ -24,9 +27,8 @@ final class MiniAppController
     #[Route('/launch', name: 'mini_app_launch', methods: ['GET'])]
     public function launch(): Response
     {
-        return new Response($this->twig->render('mini_app/launch.html.twig'), headers: [
-            'Cache-Control' => 'no-store, private',
-            'Content-Security-Policy' => "default-src 'none'; script-src 'self' https://st.max.ru/js/max-web-app.js; connect-src 'self'; base-uri 'none'; form-action 'none'",
+        return new Response($this->twig->render('mini_app/launch.html.twig'), headers: self::PRIVATE_HEADERS + [
+            'Content-Security-Policy' => "default-src 'none'; script-src 'self' https://st.max.ru/js/max-web-app.js; script-src-attr 'none'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors https://max.ru https://*.max.ru",
             'Referrer-Policy' => 'no-referrer',
         ]);
     }
@@ -38,7 +40,7 @@ final class MiniAppController
         StudentAccountRepository $accounts,
         MiniAppToken $tokens,
     ): JsonResponse {
-        $headers = ['Cache-Control' => 'no-store, private'];
+        $headers = self::PRIVATE_HEADERS;
         if (!$validator->isConfigured() || !$tokens->isConfigured()) {
             return new JsonResponse(['error' => 'auth_unavailable'], 503, $headers);
         }
@@ -56,15 +58,28 @@ final class MiniAppController
             return new JsonResponse(['error' => 'student_binding_required'], 403, $headers);
         }
 
-        return new JsonResponse($tokens->issue($account), 200, $headers);
+        return new JsonResponse($tokens->issue($account) + ['account_id' => $account->getId()], 200, $headers);
+    }
+
+    #[Route('/api/auth/refresh', name: 'mini_app_auth_refresh', methods: ['POST'])]
+    public function refresh(Request $request, #[CurrentUser] StudentAccount $account, MiniAppToken $tokens): JsonResponse
+    {
+        $token = (new HeaderAccessTokenExtractor())->extractAccessToken($request);
+        $renewed = $token === null ? null : $tokens->refresh($account, $token);
+
+        return $renewed === null
+            ? new JsonResponse(['error' => 'invalid_token'], 401, self::PRIVATE_HEADERS + ['WWW-Authenticate' => 'Bearer error="invalid_token"'])
+            : new JsonResponse($renewed + ['account_id' => $account->getId()], headers: self::PRIVATE_HEADERS);
     }
 
     #[Route('/app', name: 'mini_app_shell', methods: ['GET'])]
     public function app(#[CurrentUser] StudentAccount $account): Response
     {
-        return new Response($this->twig->render('mini_app/app.html.twig', ['login' => $account->getLogin()]), headers: [
-            'Cache-Control' => 'no-store, private',
-            'Content-Security-Policy' => "default-src 'none'; base-uri 'none'; form-action 'none'",
+        return new Response($this->twig->render('mini_app/app.html.twig', [
+            'login' => $account->getLogin(),
+            'accountId' => $account->getId(),
+        ]), headers: self::PRIVATE_HEADERS + [
+            'Content-Security-Policy' => "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
             'Referrer-Policy' => 'no-referrer',
         ]);
     }

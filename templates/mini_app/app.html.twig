@@ -1,11 +1,78 @@
 {% extends 'base.html.twig' %}
 
 {% block body %}
-    <main id="mini-app-shell">
-        <h1>ФлешКонспект</h1>
-        <p>Студенческий аккаунт <strong>{{ login }}</strong></p>
-        <h2>Колоды</h2>
-        <p data-decks-status role="status">Загружаем колоды…</p>
-        <ul data-decks></ul>
+    <main id="mini-app-shell" data-account-id="{{ accountId }}">
+        <header>
+            <h1>ФлешКонспект</h1>
+            <p>Студенческий аккаунт <strong>{{ login }}</strong></p>
+        </header>
+        <p data-status role="status">Загружаем колоды…</p>
+        <fieldset data-workspace disabled>
+            <section aria-labelledby="decks-heading">
+                <h2 id="decks-heading">Колоды</h2>
+                <ul data-decks></ul>
+                <form data-new-deck>
+                    <label>Название новой колоды <input name="title" maxlength="255" required></label>
+                    <button>Создать колоду</button>
+                </form>
+                <details data-import>
+                    <summary>Импортировать JSON</summary>
+                    <form data-import-form>
+                        <label>Выбрать файл <input type="file" accept=".json,application/json"></label>
+                        <label>Или вставить JSON <textarea name="json" rows="4" spellcheck="false"></textarea></label>
+                        <button>Импортировать</button>
+                    </form>
+                </details>
+            </section>
+
+            <section data-deck hidden aria-labelledby="deck-title">
+                <h2 id="deck-title" data-title></h2>
+                <p data-counts></p>
+                <form data-rename>
+                    <label>Название колоды <input name="title" maxlength="255" required></label>
+                    <button>Сохранить название</button>
+                </form>
+                <div class="actions">
+                    <button type="button" data-start-review>Тренироваться</button>
+                    <button type="button" data-export>Экспортировать JSON</button>
+                    <button type="button" data-delete-deck>Удалить колоду</button>
+                </div>
+                <div data-export-panel hidden>
+                    <label>JSON колоды <textarea data-export-text readonly rows="5" spellcheck="false"></textarea></label>
+                    <button type="button" data-copy>Копировать JSON</button>
+                    <button type="button" data-save-file>Сохранить JSON-файл</button>
+                </div>
+
+                <section data-review hidden aria-labelledby="review-heading">
+                    <h3 id="review-heading">Тренировка</h3>
+                    <p data-question class="card-text"></p>
+                    <p data-answer class="card-text" hidden></p>
+                    <div class="actions">
+                        <button type="button" data-reveal>Показать ответ</button>
+                        <button type="button" data-stop-review>Завершить тренировку</button>
+                    </div>
+                    <div class="actions" data-ratings hidden aria-label="Оценка ответа">
+                        <button type="button" data-rating="again">Снова</button>
+                        <button type="button" data-rating="hard">Трудно</button>
+                        <button type="button" data-rating="good">Хорошо</button>
+                        <button type="button" data-rating="easy">Легко</button>
+                    </div>
+                </section>
+
+                <h3>Карточки</h3>
+                <ul data-cards></ul>
+                <form data-card-form>
+                    <h3 data-card-heading>Новая карточка</h3>
+                    <label>Вопрос <textarea name="front" rows="3" maxlength="4000" required></textarea></label>
+                    <label>Ответ <textarea name="back" rows="3" maxlength="4000" required></textarea></label>
+                    <label>Исходные страницы (через запятую) <input name="pages" placeholder="1, 2"></label>
+                    <div class="actions">
+                        <button>Сохранить карточку</button>
+                        <button type="button" data-cancel-card hidden>Отменить правку</button>
+                        <button type="button" data-delete-card hidden>Удалить карточку</button>
+                    </div>
+                </form>
+            </section>
+        </fieldset>
     </main>
 {% endblock %}

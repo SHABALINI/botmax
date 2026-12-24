@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Entity;
 
 use App\Repository\CardRepository;
+use App\Study\ReviewRating;
 use Doctrine\DBAL\Types\Types;
 use Doctrine\ORM\Mapping as ORM;
 use Symfony\Component\Uid\Uuid;
@@ -40,6 +41,18 @@ class Card
 
     #[ORM\Column(type: Types::DATETIMETZ_IMMUTABLE)]
     private \DateTimeImmutable $updatedAt;
+
+    #[ORM\Column(type: Types::DATETIMETZ_IMMUTABLE, nullable: true)]
+    private ?\DateTimeImmutable $dueAt = null;
+
+    #[ORM\Column(options: ['default' => 0])]
+    private int $reviewCount = 0;
+
+    #[ORM\Column(options: ['default' => 0])]
+    private int $reviewIntervalDays = 0;
+
+    #[ORM\Column(length: 5, nullable: true, enumType: ReviewRating::class)]
+    private ?ReviewRating $lastRating = null;
 
     /** @param list<positive-int> $sourcePages */
     public function __construct(
@@ -111,6 +124,38 @@ class Card
     public function getUpdatedAt(): \DateTimeImmutable
     {
         return $this->updatedAt;
+    }
+
+    public function getDueAt(): ?\DateTimeImmutable
+    {
+        return $this->dueAt;
+    }
+
+    public function getReviewCount(): int
+    {
+        return $this->reviewCount;
+    }
+
+    public function getLastRating(): ?ReviewRating
+    {
+        return $this->lastRating;
+    }
+
+    public function review(ReviewRating $rating, int $expectedCount, \DateTimeImmutable $now): bool
+    {
+        if ($expectedCount !== $this->reviewCount || ($this->dueAt !== null && $this->dueAt > $now)) {
+            return false;
+        }
+
+        $this->reviewIntervalDays = $rating->intervalDays($this->reviewIntervalDays);
+        $this->dueAt = $now->add($this->reviewIntervalDays === 0
+            ? new \DateInterval('PT10M')
+            : new \DateInterval('PT'.($this->reviewIntervalDays * 24).'H'));
+        ++$this->reviewCount;
+        $this->lastRating = $rating;
+        $this->updatedAt = $now;
+
+        return true;
     }
 
     /** @param list<positive-int> $sourcePages */

@@ -92,6 +92,11 @@ class Deck
         }
 
         $this->title = $title;
+        $this->touch();
+    }
+
+    public function touch(): void
+    {
         $this->updatedAt = new \DateTimeImmutable();
     }
 }

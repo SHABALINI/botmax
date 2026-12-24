@@ -1,8 +1,13 @@
 {% extends 'base.html.twig' %}
 
+{% block head %}
+    <link rel="stylesheet" href="{{ app.request.basePath }}/mini-app.css">
+{% endblock %}
+
 {% block body %}
     <main id="mini-app-launch"
           data-exchange-url="{{ path('mini_app_auth_max') }}"
+          data-refresh-url="{{ path('mini_app_auth_refresh') }}"
           data-app-url="{{ path('mini_app_shell') }}"
           data-decks-url="{{ path('api_decks_list') }}">
         <h1>ФлешКонспект</h1>

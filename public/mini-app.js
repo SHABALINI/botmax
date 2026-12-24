@@ -1,94 +1,140 @@
 (() => {
     const launch = document.getElementById('mini-app-launch');
     const status = launch.querySelector('[data-launch-status]');
-    const { exchangeUrl, appUrl, decksUrl } = launch.dataset;
+    const { exchangeUrl, refreshUrl, appUrl, decksUrl } = launch.dataset;
     const requestOptions = {
         mode: 'same-origin',
         credentials: 'omit',
         redirect: 'error',
         cache: 'no-store',
     };
+    const initData = window.WebApp?.initData;
     let accessToken;
+    let accountId;
+    let refreshAt;
+    let renewing;
 
-    function authenticatedFetch(url) {
-        return fetch(url, {
-            ...requestOptions,
-            headers: { Authorization: `Bearer ${accessToken}` },
-        });
-    }
-
-    async function showDecks(shell) {
-        const deckStatus = shell.querySelector('[data-decks-status]');
-        const list = shell.querySelector('[data-decks]');
-
-        try {
-            const response = await authenticatedFetch(decksUrl);
-            if (response.status === 401) {
-                accessToken = undefined;
-                deckStatus.textContent = 'Вход истёк. Откройте приложение заново из чата с ботом.';
-                return;
-            }
-            if (!response.ok) {
-                throw new Error();
-            }
-
-            const { decks } = await response.json();
-            for (const deck of decks) {
-                const item = document.createElement('li');
-                item.textContent = deck.title;
-                list.append(item);
-            }
-            deckStatus.textContent = decks.length === 0 ? 'У вас пока нет колод.' : '';
-        } catch {
-            deckStatus.textContent = 'Не удалось загрузить колоды. Откройте приложение заново.';
+    class RequestError extends Error {
+        constructor(statusCode, code) {
+            super(code);
+            this.status = statusCode;
         }
     }
 
+    async function useToken(response) {
+        const { access_token: token, expires_in: ttl, account_id: owner } = await response.json();
+        if (typeof token !== 'string' || !token || !Number.isInteger(ttl) || ttl < 1 || !Number.isSafeInteger(owner) || owner < 1) {
+            throw new Error();
+        }
+        if (accountId !== undefined && accountId !== owner) {
+            accessToken = undefined;
+            throw new RequestError(401, 'session_expired');
+        }
+        accountId = owner;
+        accessToken = token;
+        refreshAt = performance.now() + (ttl - Math.min(60, ttl / 2)) * 1000;
+    }
+
+    async function exchange() {
+        const response = await fetch(exchangeUrl, {
+            ...requestOptions,
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ initData }),
+        });
+        if (!response.ok) {
+            throw new RequestError(response.status);
+        }
+        await useToken(response);
+    }
+
+    function send(url, method, body) {
+        const headers = { Authorization: `Bearer ${accessToken}` };
+        if (body !== undefined) {
+            headers['Content-Type'] = 'application/json';
+        }
+        return fetch(url, { ...requestOptions, method, headers, body });
+    }
+
+    function renew(operation) {
+        renewing ??= operation().finally(() => { renewing = undefined; });
+        return renewing;
+    }
+
+    async function refresh() {
+        const response = await send(refreshUrl, 'POST');
+        if (response.ok) {
+            await useToken(response);
+        } else if (response.status === 401) {
+            accessToken = undefined;
+        }
+    }
+
+    async function recover() {
+        try {
+            await renew(exchange);
+        } catch (error) {
+            if (error.status === 401 || error.status === 403) {
+                throw new RequestError(401, 'session_expired');
+            }
+            throw error;
+        }
+    }
+
+    async function authenticatedFetch(url, method = 'GET', body) {
+        if (accessToken && performance.now() >= refreshAt) {
+            await renew(refresh).catch(() => {});
+        }
+        if (!accessToken) {
+            await recover();
+        }
+
+        const sentToken = accessToken;
+        let response = await send(url, method, body);
+        if (response.status === 401) {
+            if (sentToken === accessToken) {
+                accessToken = undefined;
+            }
+            if (!accessToken) {
+                await recover();
+            }
+            // Security rejected the first request before the controller ran.
+            response = await send(url, method, body);
+        }
+        if (response.status === 401) {
+            accessToken = undefined;
+            throw new RequestError(401, 'session_expired');
+        }
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new RequestError(response.status, data.error);
+        }
+
+        return response;
+    }
+
     async function start() {
-        const initData = window.WebApp?.initData;
-        if (typeof initData !== 'string' || initData === '') {
-            status.textContent = 'Откройте ФлешКонспект из чата с ботом в MAX. Если он уже открыт в MAX, закройте приложение и запустите его снова.';
+        if (typeof initData !== 'string' || !initData) {
+            status.textContent = 'Откройте ФлешКонспект из чата с ботом в MAX.';
             return;
         }
 
         try {
-            const auth = await fetch(exchangeUrl, {
-                ...requestOptions,
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ initData }),
-            });
-            if (auth.status === 403) {
-                status.textContent = 'Сначала подтвердите студенческий логин в чате с ботом.';
-                return;
-            }
-            if (auth.status === 401) {
-                status.textContent = 'MAX не подтвердил вход. Откройте приложение заново из чата с ботом.';
-                return;
-            }
-            if (!auth.ok) {
-                throw new Error();
-            }
-
-            ({ access_token: accessToken } = await auth.json());
-            if (typeof accessToken !== 'string' || accessToken === '') {
-                throw new Error();
-            }
-
+            await exchange();
             const response = await authenticatedFetch(appUrl);
-            if (!response.ok) {
+            const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
+            const shell = doc.querySelector('main#mini-app-shell');
+            if (!shell || shell.dataset.accountId !== String(accountId)) {
                 throw new Error();
             }
-            const documentFromServer = new DOMParser().parseFromString(await response.text(), 'text/html');
-            const shell = documentFromServer.querySelector('main#mini-app-shell');
-            if (!shell) {
-                throw new Error();
-            }
+            const { openEditor } = await import('./deck-editor.mjs');
             launch.replaceWith(shell);
-            await showDecks(shell);
-        } catch {
-            accessToken = undefined;
-            status.textContent = 'Не удалось войти. Откройте приложение заново из чата с ботом.';
+            await openEditor(shell, decksUrl, authenticatedFetch);
+        } catch (error) {
+            const message = error.status === 403
+                ? 'Сначала подтвердите студенческий логин в чате с ботом.'
+                : 'Не удалось войти. Откройте приложение заново из чата с ботом.';
+            (document.querySelector('#mini-app-shell [data-status]') ?? status).textContent = message;
         }
     }
 
