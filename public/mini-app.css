@@ -50,6 +50,11 @@ input, textarea {
     padding: 0.5rem;
 }
 
+[data-card-form] textarea, [data-export-text] {
+    resize: none;
+    overflow-y: auto;
+}
+
 button {
     padding: 0.35rem 0.75rem;
     max-inline-size: 100%;

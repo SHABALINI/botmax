@@ -34,21 +34,24 @@
                 </form>
                 <div class="actions">
                     <button type="button" data-start-review>Тренироваться</button>
-                    <button type="button" data-export>Экспортировать JSON</button>
+                    <button type="button" data-start-practice>Повторить все карточки</button>
+                    <button type="button" data-export aria-controls="deck-export-panel" aria-expanded="false">Экспортировать JSON</button>
                     <button type="button" data-delete-deck>Удалить колоду</button>
                 </div>
-                <div data-export-panel hidden>
+                <div id="deck-export-panel" data-export-panel hidden>
                     <label>JSON колоды <textarea data-export-text readonly rows="5" spellcheck="false"></textarea></label>
                     <button type="button" data-copy>Копировать JSON</button>
                     <button type="button" data-save-file>Сохранить JSON-файл</button>
+                    <button type="button" data-hide-export>Скрыть экспорт</button>
                 </div>
 
                 <section data-review hidden aria-labelledby="review-heading">
-                    <h3 id="review-heading">Тренировка</h3>
+                    <h3 id="review-heading" data-review-heading>Тренировка</h3>
                     <p data-question class="card-text"></p>
                     <p data-answer class="card-text" hidden></p>
                     <div class="actions">
                         <button type="button" data-reveal>Показать ответ</button>
+                        <button type="button" data-next-practice hidden>Следующая карточка</button>
                         <button type="button" data-stop-review>Завершить тренировку</button>
                     </div>
                     <div class="actions" data-ratings hidden aria-label="Оценка ответа">

@@ -9,9 +9,7 @@ const errors = {
     session_expired: 'Сессия истекла. Откройте приложение снова из чата с ботом. Черновик сохранится, если доступно локальное хранилище.',
 };
 
-function due(card) {
-    return card.review.dueAt === null || Date.parse(card.review.dueAt) <= Date.now();
-}
+const reviewDate = new Intl.DateTimeFormat('ru', { dateStyle: 'medium', timeStyle: 'short' });
 
 function listButton(label, onClick) {
     const item = document.createElement('li');
@@ -34,8 +32,10 @@ export async function openEditor(shell, decksUrl, request) {
     let cards = [];
     let editingId = null;
     let training = false;
+    let practiceIds = null;
     let revealed = false;
     let questionId = null;
+    let reviewTimer;
     let busy = false;
     let usingCache = false;
 
@@ -109,6 +109,7 @@ export async function openEditor(shell, decksUrl, request) {
             cardId: editingId,
             content: changedCard(content) ? content : null,
             training,
+            practiceIds,
             questionId,
             revealed,
         });
@@ -132,14 +133,20 @@ export async function openEditor(shell, decksUrl, request) {
         return !dirty || window.confirm('Перейти к другой колоде без сохранения правок?');
     }
 
+    function hideExport() {
+        get('export-panel').hidden = true;
+        get('export-text').value = '';
+        get('export').setAttribute('aria-expanded', 'false');
+    }
+
     function showDeck(selected, nextCards) {
         deck = selected;
         cards = nextCards;
         training = false;
+        practiceIds = null;
         revealed = false;
         questionId = null;
-        get('export-panel').hidden = true;
-        get('export-text').value = '';
+        hideExport();
         field('rename', 'title').value = deck?.title ?? '';
         edit();
     }
@@ -162,13 +169,10 @@ export async function openEditor(shell, decksUrl, request) {
         get('decks').hidden = decks.length === 0;
         get('deck').hidden = !deck;
         if (!deck) {
+            clearTimeout(reviewTimer);
             return;
         }
         get('title').textContent = deck.title;
-
-        const available = cards.filter(due);
-        const reviewed = cards.filter(({ review }) => review.count > 0).length;
-        get('counts').textContent = `Карточек ${cards.length} · к повторению ${available.length} · проверено ${reviewed}`;
         get('cards').replaceChildren(...cards.map((card) => listButton(card.front, () => {
             if (card.id !== editingId && (!changedCard() || window.confirm('Открыть другую карточку без сохранения правок?'))) {
                 edit(card);
@@ -176,18 +180,58 @@ export async function openEditor(shell, decksUrl, request) {
                 field('card-form', 'front').focus();
             }
         })));
+        renderReview();
+    }
+
+    function renderReview() {
+        clearTimeout(reviewTimer);
+        const now = Date.now();
+        const available = [];
+        let nextDueAt = Infinity;
+        let reviewed = 0;
+        for (const card of cards) {
+            if (card.review.count > 0) {
+                reviewed++;
+            }
+            const scheduledAt = Date.parse(card.review.dueAt);
+            if (card.review.dueAt === null || scheduledAt <= now) {
+                available.push(card);
+            } else if (scheduledAt < nextDueAt) {
+                nextDueAt = scheduledAt;
+            }
+        }
+        if (Number.isFinite(nextDueAt)) {
+            // Timers support delays of at most 2^31 - 1 milliseconds.
+            reviewTimer = setTimeout(renderReview, Math.min(nextDueAt - now, 2147483647));
+        }
+        get('counts').textContent = `Карточек ${cards.length} · к повторению ${available.length} · проверено ${reviewed}`;
 
         get('review').hidden = !training;
-        const next = available.find(({ id }) => id === questionId) ?? available[0];
+        if (!training) {
+            return;
+        }
+        const practice = practiceIds !== null;
+        const queue = practice ? cards.filter(({ id }) => practiceIds.includes(id)) : available;
+        const next = queue.find(({ id }) => id === questionId) ?? queue[0];
         if (questionId !== (next?.id ?? null)) {
             questionId = next?.id ?? null;
             revealed = false;
         }
-        get('question').textContent = next?.front ?? 'Карточки появятся здесь, когда придёт срок повторения.';
+        get('review-heading').textContent = practice ? 'Свободное повторение' : 'Тренировка';
+        let question = 'Добавьте карточки, чтобы начать тренировку.';
+        if (next) {
+            question = next.front;
+        } else if (practice && cards.length > 0) {
+            question = 'Все карточки просмотрены.';
+        } else if (Number.isFinite(nextDueAt)) {
+            question = `Следующее повторение ${reviewDate.format(nextDueAt)}.`;
+        }
+        get('question').textContent = question;
         get('answer').textContent = revealed && next ? next.back : '';
         get('answer').hidden = !revealed || !next;
         get('reveal').hidden = revealed || !next;
-        get('ratings').hidden = !revealed || !next;
+        get('ratings').hidden = practice || !revealed || !next;
+        get('next-practice').hidden = !practice || !revealed || !next;
     }
 
     function commit(nextDeck, nextCards = cards) {
@@ -306,7 +350,12 @@ export async function openEditor(shell, decksUrl, request) {
         const data = await json(`${url(deck.id)}/export`);
         get('export-text').value = JSON.stringify(data, null, 2);
         get('export-panel').hidden = false;
+        get('export').setAttribute('aria-expanded', 'true');
     });
+    get('hide-export').onclick = () => {
+        hideExport();
+        get('export').focus();
+    };
     get('copy').onclick = async () => {
         const output = get('export-text');
         try {
@@ -331,28 +380,38 @@ export async function openEditor(shell, decksUrl, request) {
     };
     get('save-file').hidden = ['ios', 'android'].includes(window.WebApp?.platform);
 
-    get('start-review').onclick = () => {
+    function startReview(ids = null) {
         training = true;
+        practiceIds = ids;
         questionId = null;
         revealed = false;
-        render();
+        renderReview();
         saveDraft();
-    };
+    }
+
+    get('start-review').onclick = () => startReview();
+    get('start-practice').onclick = () => startReview(cards.map(({ id }) => id));
     get('stop-review').onclick = () => {
         training = false;
+        practiceIds = null;
         revealed = false;
-        render();
+        renderReview();
         saveDraft();
     };
     get('reveal').onclick = () => {
         revealed = true;
-        render();
+        renderReview();
+        saveDraft();
+    };
+    get('next-practice').onclick = () => {
+        practiceIds = practiceIds.filter((id) => id !== questionId);
+        renderReview();
         saveDraft();
     };
     get('ratings').onclick = (event) => {
         const rating = event.target.dataset.rating;
         const card = cards.find(({ id }) => id === questionId);
-        if (!rating || !revealed || !card) {
+        if (practiceIds !== null || !rating || !revealed || !card) {
             return;
         }
         void run(async () => {
@@ -360,7 +419,7 @@ export async function openEditor(shell, decksUrl, request) {
                 const result = await json(`${cardsUrl()}/${card.id}/review`, 'POST', { rating, reviewCount: card.review.count });
                 revealed = false;
                 commit(result.deck, cards.map((item) => item.id === card.id ? result.card : item));
-                return 'Ответ учтён.';
+                return `Ответ учтён. Эта карточка вернётся ${reviewDate.format(Date.parse(result.card.review.dueAt))}.`;
             } catch (error) {
                 if (error.message !== 'review_conflict') {
                     throw error;
@@ -376,6 +435,11 @@ export async function openEditor(shell, decksUrl, request) {
     shell.addEventListener('input', (event) => {
         if (event.target.closest('[data-new-deck], [data-rename], [data-card-form]')) {
             saveDraft();
+        }
+    });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && deck !== null) {
+            renderReview();
         }
     });
 
@@ -396,6 +460,7 @@ export async function openEditor(shell, decksUrl, request) {
                 }
             }
             training = view.training === true;
+            practiceIds = Array.isArray(view.practiceIds) ? view.practiceIds : null;
             questionId = view.questionId;
             revealed = view.revealed === true;
         }
